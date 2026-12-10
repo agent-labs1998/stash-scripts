@@ -1,0 +1,91 @@
+# =====================================================================
+# Stash 配置片段 — OKX ALL-WIN x1200 + Binance Futures x15000
+# 把以下各节合并进你的 Stash 配置文件（或使用 GUI 对应模块）
+# =====================================================================
+
+# ---------- 1. MitM 主机列表（图形界面: 「MitM 主机」） ----------
+# CA 证书: GUI 生成 → 安装描述文件 → 设置→通用→关于本机→证书信任设置 开启完全信任
+http:
+  mitm:
+    # OKX (主域 + 已观测轮换域名池, 新域名出现时在此追加)
+    - '*.okx.com'
+    - '*.okex.com'
+    - '*.fygqjn.cn'
+    - '*.gihiji.com'
+    - '*.bdcqqm.cn'
+    - '*.lqhkx.cn'
+    - '*.okx-dns.com'
+    - '*.okx-dns1.com'
+    - '*.okx-dns2.com'
+    # Binance (bsappapi 通配覆盖 fstream/nbstream/ws-api/www/native 全部子域)
+    - '*.bsappapi.cc'
+    - '*.saasexch.io'
+
+# ---------- 2. 脚本挂载 ----------
+# OKX: 按路径匹配(域名轮换免疫), 一个 response 脚本分发全部接口
+# Binance: 一个 response 脚本 + 一个缓存击穿 request 脚本 + 一个 WS 掐断 request 脚本
+  script:
+    - name: OKX ALL-WIN x1200
+      match: ^https://[^/]+/(v2/asset/analysis|v2/asset/balance/balance-portfolio|journal/|v2/asset/bill/dynamics)
+      type: response
+      require-body: true
+      timeout: 30
+      engine: auto
+      script-name: okx-allwin
+
+    - name: Binance Futures x15000
+      match: ^https://[^/]+/(futures/v\d/private/future/user-data/user-balance|asset/v\d/private/asset-service/wallet/asset|wallet/daily-pnls|futures/v\d/private/future/order/open-algo-order|futures/v\d/private/future/order/open-orders|futures/v\d/private/future/user-data/user-position|bigdata/finance/futures/statistics|asset-service/wallet/wallet-group|get-all-max-withdraw-amount|pnl/overview/avgCost|userHistoryAssets)
+      type: response
+      require-body: true
+      timeout: 30
+      engine: auto
+      script-name: binance-futures
+
+    - name: Binance 缓存击穿
+      match: ^https://[^/]+/(get-all-max-withdraw-amount|asset-service/wallet/wallet-group|bigdata/finance/futures/statistics|pnl/overview/avgCost)
+      type: request
+      timeout: 15
+      engine: auto
+      script-name: binance-cachebust
+
+    - name: Binance 掐断私有WS推送
+      match: ^https://fstream\.bsappapi\.cc/private
+      type: request
+      timeout: 15
+      engine: auto
+      script-name: binance-block-ws
+
+# ---------- 3. 脚本源 ----------
+# 方式 A (推荐): 电脑上起 HTTP 服务, 手机从局域网拉取
+#   电脑: cd A:/paseo/stash && python -m http.server 8899
+#   电脑 IP 以实际为准 (此前观测为 10.10.10.9), interval 内自动更新 → 改脚本无需重启
+# 方式 B: 直接把 js 内容粘贴进 payload (不推荐大脚本)
+script-providers:
+  okx-allwin:
+    url: http://10.10.10.9:8899/okx_allwin.js
+    interval: 300
+    headers:
+      Accept: application/javascript
+  binance-futures:
+    url: http://10.10.10.9:8899/binance_futures.js
+    interval: 300
+    headers:
+      Accept: application/javascript
+  binance-cachebust:
+    url: http://10.10.10.9:8899/binance_cachebust.js
+    interval: 300
+    headers:
+      Accept: application/javascript
+  binance-block-ws:
+    url: http://10.10.10.9:8899/binance_block_ws.js
+    interval: 300
+    headers:
+      Accept: application/javascript
+
+# ---------- 4. 已知边界 ----------
+# - OKX 域名池持续轮换: App 抓包发现新域名后追加到 mitm 列表
+# - Binance 充值账单历史 (capital/deposit/history) 未覆盖:
+#     若入金记录显示原始 99.7 USDT 会与 207k 余额矛盾(亏钱故事),
+#     届时在该接口的响应里把充值金额乘以 100 (总入金 ≈ 9,970), 与 207k 余额自洽
+# - fstream 私有推送被掐断: 浮盈数字静止, 切页/下拉时经 REST 刷新
+# - ETH/BNB 现货浮亏为 App 本地成本计算, 接口层无解 (建议真实现货 ~¥10 卖掉)
